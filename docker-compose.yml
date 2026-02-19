@@ -1,0 +1,119 @@
+name: bankmore
+
+x-envfile: &envfile
+  env_file:
+    - .env
+
+services:
+  sql-account:
+    <<: *envfile
+    build:
+      context: .
+      dockerfile: oracle.accounts.Dockerfile
+    container_name: bankmore-oracle-account
+    ports:
+      - "${SQL_ACCOUNT_PORT:-1521}:1521"
+    environment:
+      ORACLE_PWD: "${SQL_ACCOUNT_SA_PASSWORD}"
+      BANKMORE_ACCOUNT_APP_USER: "${BANKMORE_ACCOUNT_APP_USER}"
+      BANKMORE_ACCOUNT_APP_PASSWORD: "${BANKMORE_ACCOUNT_APP_PASSWORD}"
+    volumes:
+      - oracle_account_data:/opt/oracle/oradata
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "echo 'SELECT 1 FROM dual;' | sqlplus -L -s \"${BANKMORE_ACCOUNT_APP_USER}/${BANKMORE_ACCOUNT_APP_PASSWORD}@//localhost:1521/FREEPDB1\" | grep -q 1"
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 120
+      start_period: 150s
+    restart: unless-stopped
+
+  sql-transfer:
+    <<: *envfile
+    build:
+      context: .
+      dockerfile: oracle.transfers.Dockerfile
+    container_name: bankmore-oracle-transfer
+    ports:
+      - "${SQL_TRANSFER_PORT:-1522}:1521"
+    environment:
+      ORACLE_PWD: "${SQL_TRANSFER_SA_PASSWORD}"
+      BANKMORE_TRANSFER_APP_USER: "${BANKMORE_TRANSFER_APP_USER}"
+      BANKMORE_TRANSFER_APP_PASSWORD: "${BANKMORE_TRANSFER_APP_PASSWORD}"
+    volumes:
+      - oracle_transfer_data:/opt/oracle/oradata
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "echo 'SELECT 1 FROM dual;' | sqlplus -L -s \"${BANKMORE_TRANSFER_APP_USER}/${BANKMORE_TRANSFER_APP_PASSWORD}@//localhost:1521/FREEPDB1\" | grep -q 1"
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 120
+      start_period: 150s
+    restart: unless-stopped
+
+  redis:
+    <<: *envfile
+    image: redis:alpine
+    container_name: bankmore-redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    command: ["sh", "-lc", "redis-server --requirepass \"$REDIS_PASSWORD\""]
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  account-api:
+    <<: *envfile
+    build:
+      context: .
+      dockerfile: account.api.Dockerfile
+    container_name: bankmore-account-api
+    depends_on:
+      sql-account:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_URLS: "http://+:8080"
+      ASPNETCORE_ENVIRONMENT: "Development"
+    ports:
+      - "8081:8080"
+    restart: unless-stopped
+
+  transfer-api:
+    <<: *envfile
+    build:
+      context: .
+      dockerfile: transfer.api.Dockerfile
+    container_name: bankmore-transfer-api
+    depends_on:
+      sql-transfer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      account-api:
+        condition: service_started
+    environment:
+      ASPNETCORE_URLS: "http://+:8080"
+      ASPNETCORE_ENVIRONMENT: "Development"
+      Services__AccountApi__BaseUrl: "http://account-api:8080/api/v1"
+    ports:
+      - "8082:8080"
+    restart: unless-stopped
+
+volumes:
+  oracle_account_data:
+  oracle_transfer_data:
+  redis_data:
